@@ -44,6 +44,9 @@ template comparison never see them: the per-repo init (`claude/SETUP.md` step 8,
   rewrite or reformat the rest. If nothing is wrong, say it is up to date.
 - Always make sure the file and any tool folder/marker patterns are in the repo's `.git/info/exclude`, even when the
   repo file already exists. Never edit a tracked `.gitignore`.
+- If the `require-review` hook is installed (or being added), check that the reviewer's allowed commands still cover
+  every part of every repo, following "Test commands" in `claude/SETUP.md` step 6. Propose additions or removals;
+  change `settings.local.json` only with the user's approval.
 
 ### 3. Update each installed item
 Installed copy ↔ repo source (the repo side is generated from `shared/`):

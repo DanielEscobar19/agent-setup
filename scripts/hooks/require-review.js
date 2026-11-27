@@ -10,10 +10,11 @@
 //  - git repos at or under the workspace root (MAX_DEPTH folders deep) and their linked worktrees, compared as
 //    git tree content (uncommitted and untracked files included). Edits by subagents or shell commands count,
 //    and committing reviewed content does not.
-//  - git-ignored files in those repos. Only a fingerprint is kept, so secrets are never copied anywhere.
+//  - git-ignored agent files in those repos (AGENT_FILE): instruction files and agent setup folders, which are
+//    often kept local. Only a fingerprint of them is kept.
 //  - the workspace's own agent setup when it is outside any repo: CLAUDE.md, AGENTS.md and .claude/.
-// Not checked: dependency, build and cache output that git ignores, logs, plan/backlog folders (they are updated
-// after a review) and files Claude Code or other hooks write by themselves.
+// Not checked: every other file git ignores (dependencies, build output, .env, ...), plan/backlog folders (they
+// are updated after a review) and files Claude Code or other hooks write by themselves.
 // It does not judge how good a review was. It blocks each unapproved state once, and at most MAX_BLOCKS times
 // between approvals. It fails open, with a visible warning when it can tell that a check failed.
 const fs = require('fs');
@@ -27,7 +28,9 @@ const MAX_DEPTH = 4;
 const MAX_IGNORED_FILES = 500; // per repo
 const MAX_HASHED_BYTES = 1 << 20; // larger ignored files are compared by size and modification time
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'vendor', '.venv', 'venv', 'dist', 'build', 'target']);
-const GENERATED_DIRS = new Set([...SKIP_DIRS, '__pycache__', '.next', '.nuxt', '.cache', '.turbo', '.gradle', '.terraform', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.idea', '.vs', 'coverage', 'bin', 'obj', 'out', 'logs', 'tmp']);
+// The only git-ignored files that are checked.
+const AGENT_FILE = /(^|\/)(CLAUDE(\.local)?\.md|AGENTS(\.override)?\.md)$|(^|\/)\.(claude|codex|agents)(\/|$)|(^|\/)\.github\/(copilot-instructions\.md$|(agents|instructions|prompts|hooks|skills)(\/|$))/i;
+const NOT_WALKED = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'logs', 'tmp']); // inside agent folders
 const NOISE_FILE = /\.(log|tmp|swp|pyc|tsbuildinfo)$|(^|\/)(\.DS_Store|Thumbs\.db|\.eslintcache|\.coverage)$/i;
 const NOT_CHECKED = /(^|\/)(\.superpowers|\.(claude|codex|github)\/plans|\.claude\/(worktrees|projects))(\/|$)|(^|\/)\.claude\/settings\.local\.json$|(^|\/)\.qmd-dirty|\.bak-\d+$/i;
 const deadline = Date.now() + 45000; // stay under the hook timeout so a slow check can still warn
@@ -96,15 +99,15 @@ function fingerprint(file) {
 }
 
 // Adds `rel` (a file, or a folder to walk) under `base` to `out`. Nested repos and worktrees are checked on their own.
-function addFiles(base, rel, out, label) {
+function addFiles(base, rel, out, label, wanted = () => true) {
   if (NOT_CHECKED.test(rel) || Object.keys(out).length > MAX_IGNORED_FILES) return;
   const full = path.join(base, rel);
   let stat;
   try { stat = fs.lstatSync(full); } catch { return; }
   if (stat.isDirectory()) {
-    if (GENERATED_DIRS.has(path.basename(full)) || fs.existsSync(path.join(full, '.git'))) return;
-    for (const name of fs.readdirSync(full)) addFiles(base, `${rel}/${name}`, out, label);
-  } else if (stat.isFile() && !NOISE_FILE.test(rel)) {
+    if (NOT_WALKED.has(path.basename(full)) || fs.existsSync(path.join(full, '.git'))) return;
+    for (const name of fs.readdirSync(full)) addFiles(base, `${rel}/${name}`, out, label, wanted);
+  } else if (stat.isFile() && !NOISE_FILE.test(rel) && wanted(rel)) {
     try { out[rel] = fingerprint(full); } catch { failures.add(`${label}/${rel}`); }
   }
 }
@@ -113,7 +116,10 @@ function ignoredFiles(repo) {
   const out = {};
   try {
     for (const entry of git(repo, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']).split('\0')) {
-      if (entry) addFiles(repo, entry.replace(/\/$/, ''), out, path.basename(repo));
+      // Other ignored folders are listed as one entry and never opened.
+      const rel = entry.replace(/\/$/, '');
+      if (AGENT_FILE.test(rel)) addFiles(repo, rel, out, path.basename(repo));
+      else if (entry.endsWith('/') && path.basename(rel) === '.github') addFiles(repo, rel, out, path.basename(repo), (f) => AGENT_FILE.test(f));
     }
   } catch { failures.add(repo); }
   if (Object.keys(out).length > MAX_IGNORED_FILES) failures.add(`some ignored files in ${path.basename(repo)} (too many)`);
@@ -232,7 +238,7 @@ const isRunning = (t) => !['completed', 'failed', 'killed'].includes(t.status);
 function main(input) {
   const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
   const id = crypto.createHash('sha1').update(`${input.session_id}|${path.resolve(root)}`).digest('hex').slice(0, 16);
-  const file = path.join(os.tmpdir(), `claude-review-state-v2-${id}.json`);
+  const file = path.join(os.tmpdir(), `claude-review-state-v3-${id}.json`);
   let state = null;
   try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
   const save = () => fs.writeFileSync(file, JSON.stringify(state));

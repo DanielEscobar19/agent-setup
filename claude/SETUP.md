@@ -60,15 +60,30 @@ entry's `scripts` files there, then merge the entry's `file` into `<ws>/.claude/
 `require-review` needs the `reviewer` agent (step 7); if the user didn't select it, ask to add it or skip the
 hook. Tell the user what it does: Claude is sent back for a review whenever it would end a turn with code
 changes that no review ended with `Verdict: Ready`. It checks git repos in `<ws>` (up to 4 folders deep) and
-their linked worktrees, including markdown and git-ignored files (only fingerprints are stored), plus
-`<ws>/CLAUDE.md` and `<ws>/.claude/`. It skips ignored dependency, build and cache output, logs, plan and
-backlog folders and `settings.local.json`.
-The reviewer must be able to run tests, otherwise it answers `Verdict: Not verified`. So offer to allow each
-repo's real test/lint commands (read them from `package.json`, `Makefile`, etc.; show them first, since an
-allowed command runs project code without asking) by merging them into `<ws>/.claude/settings.local.json`.
+their linked worktrees, including markdown, plus `<ws>/CLAUDE.md` and `<ws>/.claude/`. Of the files git ignores,
+it checks only agent files (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/`, `.agents/`, and Copilot instructions,
+agents, prompts, hooks and skills under `.github/`; only fingerprints are stored). Everything else ignored, such as
+dependencies, build output and `.env`, is not checked. It also skips plan and backlog folders and
+`settings.local.json`.
+The reviewer must be able to run the checks, otherwise it answers `Verdict: Not verified`. So offer to allow them
+(see "Test commands" below).
 Edits made while Claude is idle are accepted; edits by the user or another session during Claude's work are not told apart, so
 use one worktree per parallel session. It does not judge review quality, and it gives up with a visible
 warning instead of looping.
+
+**Test commands** (for `require-review`):
+- Find each repo's required checks in its agent instruction files (`CLAUDE.md`, `AGENTS.md`, including ones in
+  subfolders) and CI workflows first, then `package.json`, `Makefile`, `pyproject.toml` and the README. Manifests
+  alone miss commands.
+- Cover every part of every repo (each package, service or backend): tests, type check and lint. Say which parts
+  have no working command.
+- Propose only commands that don't edit files. Check what each one actually runs: leave out `--fix`, formatters in
+  write mode and hook runners such as `pre-commit run` that can rewrite files; look for a check-only form.
+- Use forms that work on this OS from `<ws>` (such as `npm --prefix <repo> test`), without watch mode. Don't
+  trust a script just because it is listed: its target may be missing or written for another OS.
+- Show each command, what it runs and the exact permission rule. An allowed command runs project code without
+  asking, so merge into `<ws>/.claude/settings.local.json` only what the user approves. Rules match the command
+  text, so if RTK or another hook rewrites commands, confirm on the first review that they run as intended.
 
 ## 7. Workspace (if `workspace-skeleton`, agents or skills were selected)
 - Copy `claude/templates/workspace/CLAUDE.md` to `<ws>/CLAUDE.md` (append missing sections if one exists).

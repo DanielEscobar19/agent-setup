@@ -198,7 +198,9 @@ check('qmd-hook ignores unmapped files', fs.readdirSync(ws).filter((f) => f.star
   // git-ignored files and agent setup
   const put = (base, f, t) => { fs.mkdirSync(path.dirname(path.join(base, f)), { recursive: true }); fs.writeFileSync(path.join(base, f), t); };
   approve('i0');
-  put(repo, '.git/info/exclude', '.env\nCLAUDE.md\n.claude/\nlocal/\nnode_modules/\n__pycache__/\n*.log\n');
+  put(repo, '.git/info/exclude', ['.env', 'CLAUDE.md', 'AGENTS.md', '.claude/', '.codex/', '.github/', 'local/', 'storybook-static/', '.astro/', 'generated/', 'node_modules/', '*.log', ''].join('\n'));
+  put(repo, 'pkg/code.js', '1\n'); // a folder with real code, so an ignored file inside it is listed by name
+  approve('i-base');
   check('require-review is clean before the ignored-file tests', !blocks());
   edit('not verified');
   review('reviewer', 'nv2', null, 'No blocking findings.\nVerdict: Not verified');
@@ -207,31 +209,45 @@ check('qmd-hook ignores unmapped files', fs.readdirSync(ws).filter((f) => f.star
   const expect = (name, base, f, wanted, text = `${f} ${wanted}\n`) => {
     put(base, f, text);
     const out = hook('Stop');
-    check(`require-review ${wanted ? 'checks' : 'skips'} ${name}`, out.includes('"block"') === wanted && (!wanted || out.includes(path.basename(f))), out);
-    if (wanted) approve(`after-${name}`);
+    // A skipped file must give no output at all: after the block limit the hook only warns, which is not a skip.
+    check(`require-review ${wanted ? 'checks' : 'skips'} ${name}`, wanted ? out.includes('"block"') && out.includes(path.basename(f)) : out.trim() === '', out);
+    approve(`after-${name}`); // so one failure doesn't leak into the next case
   };
-  const secret = 'API_KEY=selftest-secret-value';
-  expect('an ignored env file', repo, '.env', true, secret);
-  expect('an edit to an ignored file', repo, '.env', true, `${secret}-2`);
-  const states = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('claude-review-state-v2-')).map((n) => fs.readFileSync(path.join(os.tmpdir(), n), 'utf8'));
-  check('require-review keeps no ignored file content', states.length > 0 && !states.some((s) => s.includes('selftest-secret-value'))
+  // ignored agent files are checked
+  const marker = 'selftest-private-value';
+  expect('an ignored repo CLAUDE.md', repo, 'CLAUDE.md', true, marker);
+  const states = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('claude-review-state-v3-')).map((n) => fs.readFileSync(path.join(os.tmpdir(), n), 'utf8'));
+  check('require-review keeps no ignored file content', states.length > 0 && !states.some((s) => s.includes(marker))
     && spawnSync('git', ['-C', repo, 'cat-file', '--batch-check', '--batch-all-objects'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l.includes(' blob '))
-      .every((l) => !spawnSync('git', ['-C', repo, 'cat-file', 'blob', l.split(' ')[0]], { encoding: 'utf8' }).stdout.includes('selftest-secret-value')));
-  fs.rmSync(path.join(repo, '.env'));
-  check('require-review checks deleting an ignored file', blocks());
+      .every((l) => !spawnSync('git', ['-C', repo, 'cat-file', 'blob', l.split(' ')[0]], { encoding: 'utf8' }).stdout.includes(marker)));
+  fs.rmSync(path.join(repo, 'CLAUDE.md'));
+  check('require-review checks deleting an ignored agent file', blocks());
   approve('i2');
-  expect('an ignored repo CLAUDE.md', repo, 'CLAUDE.md', true);
-  expect('a file in an ignored folder', repo, 'local/deep/config.json', true);
-  expect('a repo agent file', repo, '.claude/agents/x.md', true);
+  expect('an ignored AGENTS.md in a subfolder', repo, 'pkg/AGENTS.md', true);
+  expect('a repo agent definition', repo, '.claude/agents/x.md', true);
+  expect('a repo Codex agent', repo, '.codex/agents/x.toml', true);
+  expect('ignored Copilot instructions', repo, '.github/copilot-instructions.md', true);
+  expect('an ignored Copilot agent', repo, '.github/agents/x.agent.md', true);
   expect('workspace CLAUDE.md', rws, 'CLAUDE.md', true);
   expect('a workspace agent file', rws, '.claude/agents/x.md', true);
   expect('a workspace hook script', rws, '.claude/scripts/x.js', true);
+  // everything else git ignores is not
+  expect('an ignored env file', repo, '.env', false);
+  expect('a file in an ignored folder', repo, 'local/deep/config.json', false);
+  expect('ignored Storybook output', repo, 'storybook-static/assets/a.js', false);
+  expect('ignored dev server files', repo, '.astro/dev.json', false);
+  expect('ignored generated exports', repo, 'generated/openapi.json', false);
   expect('ignored dependencies', repo, 'node_modules/p/index.js', false);
-  expect('ignored caches', repo, '__pycache__/a.bin', false);
+  expect('instruction files inside dependencies', repo, 'node_modules/p/CLAUDE.md', false);
+  expect('other ignored files under .github', repo, '.github/cache.json', false);
   expect('ignored logs', repo, 'debug.log', false);
+  expect('logs inside an agent folder', repo, '.claude/hook.log', false);
   expect('the workspace backlog', rws, '.claude/plans/backlog.md', false);
   expect('settings.local.json', rws, '.claude/settings.local.json', false);
   expect('QMD markers', rws, '.claude/.qmd-dirty-app', false);
+  for (let i = 0; i < 520; i++) put(repo, `storybook-static/many/${i}.js`, '1\n');
+  const quiet = hook('Stop');
+  check('require-review does not count other ignored files toward the limit', quiet.trim() === '', quiet);
   // failures are visible
   fs.mkdirSync(path.join(rws, 'broken', '.git'), { recursive: true });
   fs.writeFileSync(path.join(rws, 'broken', '.git', 'HEAD'), 'garbage');
