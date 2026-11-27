@@ -26,7 +26,7 @@ to `<repo>` unless they start with `<ws>`.
 
 ## 2. Let the user choose (AskUserQuestion, multiSelect)
 - **Workspace instructions** (`codex/templates/workspace/AGENTS.md`).
-- **Agents** (`codex/templates/agents/*.toml`): junior, mid, senior, planner, researcher.
+- **Agents** (`codex/templates/agents/*.toml`): junior, mid, senior, reviewer, planner, researcher.
 - **Agent models** (if agents are selected): see step 3, "Agent models". Ask the user to confirm the proposed mapping.
 - **Skills** (`codex/templates/skills/`): `pr-description`. `_skeleton` is a blank to copy when authoring a new skill; install it only on request.
 - **Backlog** (`.codex/plans/backlog.md`).
@@ -48,13 +48,13 @@ to `<repo>` unless they start with `<ws>`.
 - Skills → `<ws>/.agents/skills/<name>/` (copy the whole folder; don't overwrite a skill of the same name).
 - Backlog → `<ws>/.codex/plans/backlog.md` (skip if it exists).
 - The templates carry no `model` (names depend on the account and change often). `model_reasoning_effort` is tiered
-  (junior low; mid, planner and researcher medium; senior high). Subagents inherit the parent's sandbox and approvals,
+  (junior low; mid, planner and researcher medium; senior and reviewer high). Subagents inherit the parent's sandbox and approvals,
   so read-only roles are enforced by their instructions, not by a tool list.
 - **Agent models** (Claude pins haiku/sonnet/opus by tier; do the same here, with models from the user's own account):
   1. `node scripts/codex-models.js list` shows the models this account can use (from `~/.codex/models_cache.json`; if
      missing, ask the user to start Codex once).
   2. Propose one model per tier and let the user change it: **fast** (junior) = the cheapest model described as fast/affordable;
-     **balanced** (mid, planner, researcher) = the current workhorse coding model; **deep** (senior) = the most capable
+     **balanced** (mid, planner, researcher) = the current workhorse coding model; **deep** (senior, reviewer) = the most capable
      model, or the workhorse if the user prefers lower cost. Never propose a model that is not in the list.
   3. Show the dry run, then apply:
      `node scripts/codex-models.js apply --dir <ws>/.codex/agents --fast <m> --balanced <m> --deep <m> --dry-run`, then without `--dry-run`.

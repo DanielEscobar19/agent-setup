@@ -7,7 +7,9 @@ Repo-specific guidance lives in each repo's own instruction file.
 - Agent configuration (`{{CONFIG_DIR}}/`) lives at this workspace root, never inside the individual repos.
 - Individual repos may have their own instruction file (`{{REPO_INSTRUCTIONS}}`), but it must be listed in that repo's `.git/info/exclude` (local-only, never committed or pushed). Do this whenever you create one.
 - Never push or create a PR without showing the draft and getting explicit confirmation.
-- Delegate: use junior/mid agents for implementation, senior for design and review.
+- Delegate: use junior/mid agents for implementation, senior for design and hard or ambiguous work, reviewer for review.
+- Ask about unclear requirements instead of guessing.
+- Before saying any code change is done, including a one-line fix, have a fresh agent that did not write it review it, on {{REVIEW_MODEL}}. Use the `reviewer` agent if it is installed, and wait for it rather than running it in the background. Give it the original request and my answers. If it could not run the tests, tell me; that is not an approval. Fix blocking findings and have it reviewed again.
 
 ## Backlog
 

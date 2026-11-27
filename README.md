@@ -40,11 +40,12 @@ scripts/   build.js (shared -> per-tool), merge-settings.js, manifest.js, selfte
 | Capability | Claude Code | Copilot | Codex |
 |---|---|---|---|
 | Workspace instructions | `CLAUDE.md` | `.github/copilot-instructions.md` | `AGENTS.md` |
-| Agents (junior/mid/senior/planner/researcher) | `.claude/agents/*.md` | `.github/agents/*.agent.md` | `.codex/agents/*.toml` |
+| Agents (junior/mid/senior/reviewer/planner/researcher) | `.claude/agents/*.md` | `.github/agents/*.agent.md` | `.codex/agents/*.toml` |
 | PR-description workflow | skill | prompt file `/pr-description` | skill (`.agents/skills/`) |
 | Backlog tracker | `.claude/plans/backlog.md` | `.github/plans/backlog.md` | `.codex/plans/backlog.md` |
 | Workspace README (dev notes, run table) | `<ws>/README.md` | `<ws>/README.md` | `<ws>/README.md` |
 | Hooks (commit guard, backlog reminder, QMD tracking) | `settings.json` | `.github/hooks/*.json` (VS Code preview) | `.codex/hooks.json` |
+| Required-review hook (optional) | `settings.json` | not available yet | not available yet |
 | RTK (token saver) | hook | `rtk init --copilot` | `rtk init --codex` (instructions, no hook) |
 | QMD (local search) | plugin | MCP (`.vscode/mcp.json`) | MCP (`~/.codex/config.toml`) |
 | Safe read-only git allowlist | `settings.local.json` | `chat.tools.terminal.autoApprove` | `~/.codex/rules/default.rules` |

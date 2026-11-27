@@ -29,10 +29,11 @@
   ],
   "optionalHooks": [
     { "id": "no-claude-attribution", "file": "claude/hooks/block-claude-in-commits.json", "scripts": ["scripts/hooks/block-claude-in-commits.js"], "scope": "workspace", "description": "Blocks commits whose command or message mention Claude or Anthropic. Use in workspaces where that is unwanted." },
+    { "id": "require-review", "file": "claude/hooks/require-review.json", "scripts": ["scripts/hooks/require-review.js"], "scope": "workspace", "requires": ["reviewer agent", "git"], "description": "When code changed and the reviewer agent has not approved it, sends Claude back to get a review before it ends its turn. Costs extra time and tokens on every code change." },
     { "id": "backlog-reminder", "file": "claude/hooks/backlog-reminder.json", "scripts": ["scripts/hooks/backlog-reminder.js"], "scope": "workspace", "description": "At the end of each turn, reminds Claude to update .claude/plans/backlog.md." },
     { "id": "qmd-tracking", "file": "claude/hooks/qmd-tracking.json", "scripts": ["scripts/hooks/qmd-hook.js"], "scope": "workspace", "requires": ["qmd"], "description": "Re-index QMD collections on session start, and after turns that edited files in a mapped repo." }
   ],
-  "optionalAgents": ["junior", "mid", "senior", "planner", "researcher"],
+  "optionalAgents": ["junior", "mid", "senior", "reviewer", "planner", "researcher"],
   "optionalSkills": [
     { "id": "pr-description", "dir": "claude/templates/skills/pr-description", "description": "Draft PR title/description from git history and a PR template." },
     { "id": "_skeleton", "dir": "claude/templates/skills/_skeleton", "description": "Blank skill to copy when writing a new one (install only if the user wants it)." }

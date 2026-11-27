@@ -1,0 +1,20 @@
+{
+  "_note": "Workspace hooks (merge into <workspace>/.claude/settings.json). Needs scripts/hooks/require-review.js copied to <workspace>/.claude/scripts/ and the reviewer agent in <workspace>/.claude/agents/.",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/scripts/require-review.js\"", "timeout": 60 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/scripts/require-review.js\"", "timeout": 60 } ] }
+    ],
+    "SubagentStart": [
+      { "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/scripts/require-review.js\"", "timeout": 60 } ] }
+    ],
+    "SubagentStop": [
+      { "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/scripts/require-review.js\"", "timeout": 60 } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/scripts/require-review.js\"", "timeout": 60 } ] }
+    ]
+  }
+}

@@ -99,6 +99,165 @@ run('scripts/hooks/qmd-hook.js', ['mark'], JSON.stringify({ tool_input: { file_p
 check('qmd-hook marks owning collection dirty', fs.existsSync(path.join(ws, '.qmd-dirty-my-api')));
 run('scripts/hooks/qmd-hook.js', ['mark'], JSON.stringify({ tool_input: { file_path: '/x/other/a.cs' } }), hookEnv);
 check('qmd-hook ignores unmapped files', fs.readdirSync(ws).filter((f) => f.startsWith('.qmd-dirty')).length === 1);
+// require-review: blocks unreviewed code, accepts reviewed code, never loops, ignores docs and untouched repos
+{
+  const rws = path.join(tmp, 'rws');
+  const repo = path.join(rws, 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8' }).stdout;
+  const set = (f, t) => fs.writeFileSync(path.join(repo, f), t);
+  git('init', '-q'); set('a.js', '1\n'); git('add', '-A'); git('commit', '-qm', 'init');
+  set('dirty.js', 'left over from before the session\n');
+  const session = `selftest-${process.pid}-${Date.now()}`;
+  const hook = (event, extra) => run('scripts/hooks/require-review.js', [], JSON.stringify({ hook_event_name: event, session_id: session, ...extra }), { CLAUDE_PROJECT_DIR: rws }).stdout;
+  const blocks = (extra) => hook('Stop', extra).includes('"block"');
+  const review = (type, id, during, says = '**Verdict: Ready.** Nothing blocking.') => { hook('SubagentStart', { agent_type: type, agent_id: id }); if (during) during(); hook('SubagentStop', { agent_type: type, agent_id: id, last_assistant_message: says }); };
+
+  hook('UserPromptSubmit');
+  check('require-review ignores changes made before the session', !blocks());
+  set('notes.md', 'docs\n');
+  check('require-review checks markdown', blocks());
+  set('a.js', '2\n');
+  check('require-review blocks unreviewed code', blocks());
+  const again = hook('Stop', { stop_hook_active: true });
+  check('require-review blocks a state once, then warns', !again.includes('"block"') && again.includes('systemMessage'));
+  set('a.js', '3\n');
+  review('mid', 'm1');
+  check('require-review does not count other agents', blocks());
+  check('require-review waits for a background reviewer', hook('Stop', { background_tasks: [{ type: 'subagent', agent_type: 'reviewer', status: 'running' }] }).trim() === '');
+  review('reviewer', 'r1');
+  check('require-review accepts reviewed code', !blocks());
+  const staged = git('diff', '--cached', '--name-only').trim();
+  git('add', 'a.js', 'dirty.js'); git('commit', '-qm', 'reviewed');
+  check('require-review accepts committing reviewed code', !blocks() && staged === '');
+  set('new.js', 'untracked\n');
+  check('require-review blocks edits made after the review', blocks());
+  review('reviewer', 'r2', () => set('new.js', 'changed during review\n'));
+  check('require-review rejects edits made during the review', blocks());
+  review('reviewer', 'r3');
+  const results = [1, 2, 3, 4, 5].map((n) => { set('a.js', `loop ${n}\n`); return blocks(); });
+  check('require-review stops blocking after 3 tries', results.join() === 'true,true,true,false,false', results.join());
+  const edit = (text) => set('a.js', `${text}\n`);
+  const approve = (id) => review('reviewer', id);
+  approve('v0');
+  const verdicts = ['### Verdict: **Needs changes**', 'Verdict: Ready once the bug is fixed', 'Looks ready to me', 'Verdict: Ready\nOn reflection:\nVerdict: Needs changes', ''];
+  verdicts.forEach((text, i) => {
+    edit(`verdict ${i}`);
+    review('reviewer', `v${i + 1}`, null, text);
+    check(`require-review does not approve verdict case ${i + 1}`, blocks());
+    approve(`ok${i}`);
+  });
+  review('reviewer', 'revoke', null, 'Verdict: Needs changes');
+  check('require-review lets a later rejection withdraw approval', blocks());
+  approve('restore');
+  check('require-review accepts a later approval', !blocks());
+  set('requirements.txt', 'left-pad\n');
+  check('require-review checks .txt files', blocks());
+  approve('r4');
+  // edits made while Claude is idle
+  check('require-review is clean before the idle tests', !blocks());
+  edit('edited by the user');
+  hook('UserPromptSubmit');
+  check('require-review accepts edits made while Claude was idle', !blocks());
+  edit('interrupted turn edit'); // no Stop since the last prompt
+  hook('UserPromptSubmit');
+  edit('interrupted turn edit 2');
+  hook('UserPromptSubmit');
+  check('require-review keeps edits from an interrupted turn', blocks());
+  approve('r5');
+  blocks({ background_tasks: [{ type: 'subagent', agent_type: 'mid', status: 'running' }] });
+  edit('written by a background agent');
+  hook('UserPromptSubmit');
+  check('require-review keeps edits made by background work', blocks());
+  approve('r6');
+  edit('unreviewed');
+  blocks(); blocks();
+  set('b.js', 'user edit on top\n');
+  hook('UserPromptSubmit');
+  check('require-review does not forgive unreviewed code after a user edit', blocks());
+  approve('r7');
+  check('require-review is clean before the repo tests', !blocks());
+  // nested repos and worktrees
+  const deep = path.join(rws, 'group', 'team', 'svc');
+  fs.mkdirSync(deep, { recursive: true });
+  spawnSync('git', ['-C', deep, 'init', '-q']);
+  fs.writeFileSync(path.join(deep, 'x.js'), '1\n');
+  check('require-review checks nested repos', blocks());
+  fs.rmSync(path.join(rws, 'group'), { recursive: true, force: true });
+  const wt = path.join(tmp, 'outside-wt');
+  git('worktree', 'add', '-q', '-b', 'wt', wt);
+  const inWt = (...a) => spawnSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a]);
+  check('require-review ignores an unchanged new worktree', !blocks());
+  fs.writeFileSync(path.join(wt, 'w.js'), '1\n');
+  inWt('add', '-A'); inWt('commit', '-qm', 'in worktree');
+  check('require-review sees commits in a new linked worktree', blocks());
+  approve('r8');
+  git('add', '-A'); git('commit', '-qm', 'sync main');
+  check('require-review is clean after the worktree review', !blocks());
+  review('reviewer', 'nv', () => {}, 'Verdict: Not verified');
+  // git-ignored files and agent setup
+  const put = (base, f, t) => { fs.mkdirSync(path.dirname(path.join(base, f)), { recursive: true }); fs.writeFileSync(path.join(base, f), t); };
+  approve('i0');
+  put(repo, '.git/info/exclude', '.env\nCLAUDE.md\n.claude/\nlocal/\nnode_modules/\n__pycache__/\n*.log\n');
+  check('require-review is clean before the ignored-file tests', !blocks());
+  edit('not verified');
+  review('reviewer', 'nv2', null, 'No blocking findings.\nVerdict: Not verified');
+  check('require-review does not approve "Not verified"', blocks());
+  approve('i1');
+  const expect = (name, base, f, wanted, text = `${f} ${wanted}\n`) => {
+    put(base, f, text);
+    const out = hook('Stop');
+    check(`require-review ${wanted ? 'checks' : 'skips'} ${name}`, out.includes('"block"') === wanted && (!wanted || out.includes(path.basename(f))), out);
+    if (wanted) approve(`after-${name}`);
+  };
+  const secret = 'API_KEY=selftest-secret-value';
+  expect('an ignored env file', repo, '.env', true, secret);
+  expect('an edit to an ignored file', repo, '.env', true, `${secret}-2`);
+  const states = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('claude-review-state-v2-')).map((n) => fs.readFileSync(path.join(os.tmpdir(), n), 'utf8'));
+  check('require-review keeps no ignored file content', states.length > 0 && !states.some((s) => s.includes('selftest-secret-value'))
+    && spawnSync('git', ['-C', repo, 'cat-file', '--batch-check', '--batch-all-objects'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l.includes(' blob '))
+      .every((l) => !spawnSync('git', ['-C', repo, 'cat-file', 'blob', l.split(' ')[0]], { encoding: 'utf8' }).stdout.includes('selftest-secret-value')));
+  fs.rmSync(path.join(repo, '.env'));
+  check('require-review checks deleting an ignored file', blocks());
+  approve('i2');
+  expect('an ignored repo CLAUDE.md', repo, 'CLAUDE.md', true);
+  expect('a file in an ignored folder', repo, 'local/deep/config.json', true);
+  expect('a repo agent file', repo, '.claude/agents/x.md', true);
+  expect('workspace CLAUDE.md', rws, 'CLAUDE.md', true);
+  expect('a workspace agent file', rws, '.claude/agents/x.md', true);
+  expect('a workspace hook script', rws, '.claude/scripts/x.js', true);
+  expect('ignored dependencies', repo, 'node_modules/p/index.js', false);
+  expect('ignored caches', repo, '__pycache__/a.bin', false);
+  expect('ignored logs', repo, 'debug.log', false);
+  expect('the workspace backlog', rws, '.claude/plans/backlog.md', false);
+  expect('settings.local.json', rws, '.claude/settings.local.json', false);
+  expect('QMD markers', rws, '.claude/.qmd-dirty-app', false);
+  // failures are visible
+  fs.mkdirSync(path.join(rws, 'broken', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(rws, 'broken', '.git', 'HEAD'), 'garbage');
+  check('require-review warns when a repo cannot be checked', hook('Stop').includes('could not check broken'));
+  fs.rmSync(path.join(rws, 'broken'), { recursive: true, force: true });
+  check('require-review fails open on bad input', run('scripts/hooks/require-review.js', [], 'not json').status === 0);
+  r = run('scripts/merge-settings.js', ['--target', path.join(tmp, 'rr.json'), '--source', path.join(root, 'claude', 'hooks', 'require-review.json')]);
+  check('require-review snippet merges', r.status === 0 && Object.keys(read(path.join(tmp, 'rr.json')).hooks).length === 5, r.stderr);
+}
+{
+  const mws = path.join(tmp, 'mws');
+  const repo = path.join(mws, 'app');
+  fs.mkdirSync(repo, { recursive: true });
+  const gitIn = (dir) => (...a) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8' });
+  const git = gitIn(repo);
+  git('init', '-q'); fs.writeFileSync(path.join(repo, 'a.js'), '1\n'); git('add', '-A'); git('commit', '-qm', 'init');
+  const hook = (event, extra) => run('scripts/hooks/require-review.js', [], JSON.stringify({ hook_event_name: event, session_id: path.basename(tmp), ...extra }), { CLAUDE_PROJECT_DIR: mws }).stdout;
+  hook('UserPromptSubmit');
+  const wt = path.join(tmp, 'merge-wt');
+  git('worktree', 'add', '-q', '-b', 'feature', wt);
+  fs.writeFileSync(path.join(wt, 'w.js'), '1\n'); gitIn(wt)('add', '-A'); gitIn(wt)('commit', '-qm', 'work');
+  hook('SubagentStart', { agent_type: 'reviewer', agent_id: 'm' });
+  hook('SubagentStop', { agent_type: 'reviewer', agent_id: 'm', last_assistant_message: 'Verdict: Ready' });
+  git('merge', '-q', '--ff-only', 'feature');
+  check('require-review accepts merging approved work', !hook('Stop').includes('"block"'));
+}
 // commit guard works in tools that can't filter by command (Codex, Copilot) and recognises other AI attributions
 r = run('scripts/hooks/block-claude-in-commits.js', [], JSON.stringify({ tool_input: { command: 'git status # mentions claude' } }));
 check('commit guard ignores non-commit commands', r.stdout.trim() === '');
@@ -128,7 +287,7 @@ fs.mkdirSync(mh.CODEX_HOME);
 fs.writeFileSync(path.join(mh.CODEX_HOME, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'm-fast', visibility: 'list' }, { slug: 'm-mid', visibility: 'list' }, { slug: 'm-deep', visibility: 'list' }, { slug: 'm-hidden', visibility: 'hide' }] }));
 const mArgs = ['apply', '--dir', ma, '--fast', 'm-fast', '--balanced', 'm-mid', '--deep', 'm-deep'];
 r = run('scripts/codex-models.js', mArgs, '', mh);
-check('codex-models applies a model per tier', r.status === 0 && JSON.parse(r.stdout).changed.length === 5, r.stderr);
+check('codex-models applies a model per tier', r.status === 0 && JSON.parse(r.stdout).changed.length === fs.readdirSync(cdx).length, r.stderr);
 check('codex-models is idempotent', JSON.parse(run('scripts/codex-models.js', mArgs, '', mh).stdout).changed.length === 0);
 check('codex-models reads the mapping back', run('scripts/codex-models.js', ['read', '--dir', ma], '', mh).stdout.trim() === JSON.stringify({ fast: 'm-fast', balanced: 'm-mid', deep: 'm-deep' }));
 check('codex-models rejects unavailable or hidden models', run('scripts/codex-models.js', ['apply', '--dir', ma, '--fast', 'm-hidden'], '', mh).status === 2);

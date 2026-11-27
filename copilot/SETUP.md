@@ -30,7 +30,7 @@ to `<repo>` unless they start with `<ws>`.
 
 ## 2. Let the user choose (AskUserQuestion, multiSelect)
 - **Workspace instructions** (`copilot/templates/workspace/.github/copilot-instructions.md`).
-- **Agents** (`copilot/templates/agents/*.agent.md`): junior, mid, senior, planner, researcher.
+- **Agents** (`copilot/templates/agents/*.agent.md`): junior, mid, senior, reviewer, planner, researcher.
 - **Prompts**: `pr-description`.
 - **Backlog** (`.github/plans/backlog.md`).
 - **Workspace README** (`<ws>/README.md`, shared with Claude): follow step 8b of `claude/SETUP.md`; skip if it already exists.

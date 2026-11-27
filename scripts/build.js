@@ -27,17 +27,17 @@ function write(rel, content) {
 // Per-tool vocabulary
 const TOOLS = {
   claude: {
-    vars: { CONFIG_DIR: '.claude', PLANS_DIR: '.claude/plans', REPO_INSTRUCTIONS: 'CLAUDE.md', DEFAULT_TEMPLATE: 'templates/default-template.md' },
+    vars: { CONFIG_DIR: '.claude', PLANS_DIR: '.claude/plans', REPO_INSTRUCTIONS: 'CLAUDE.md', DEFAULT_TEMPLATE: 'templates/default-template.md', REVIEW_MODEL: 'Opus' },
     model: { fast: 'haiku', balanced: 'sonnet', deep: 'opus' },
     toolMap: { read: ['Read', 'Grep', 'Glob'], edit: ['Edit', 'Write'], execute: ['Bash'], web: ['WebSearch', 'WebFetch'] },
   },
   copilot: {
-    vars: { CONFIG_DIR: '.github', PLANS_DIR: '.github/plans', REPO_INSTRUCTIONS: '.github/copilot-instructions.md', DEFAULT_TEMPLATE: 'pr-description.template.md' },
+    vars: { CONFIG_DIR: '.github', PLANS_DIR: '.github/plans', REPO_INSTRUCTIONS: '.github/copilot-instructions.md', DEFAULT_TEMPLATE: 'pr-description.template.md', REVIEW_MODEL: 'the most capable model available' },
     model: null, // Copilot model names depend on the subscription; leave to the user's model picker
     toolMap: { read: ['read', 'search'], edit: ['edit'], execute: ['execute'], web: ['web'] },
   },
   codex: {
-    vars: { CONFIG_DIR: '.codex', PLANS_DIR: '.codex/plans', REPO_INSTRUCTIONS: 'AGENTS.md', DEFAULT_TEMPLATE: 'templates/default-template.md' },
+    vars: { CONFIG_DIR: '.codex', PLANS_DIR: '.codex/plans', REPO_INSTRUCTIONS: 'AGENTS.md', DEFAULT_TEMPLATE: 'templates/default-template.md', REVIEW_MODEL: 'the most capable model available' },
     // Codex agents take no tool list (they inherit the parent's sandbox); only reasoning effort is tiered.
     // The model is left to the user's Codex config.
     effort: { fast: 'low', balanced: 'medium', deep: 'high' },
