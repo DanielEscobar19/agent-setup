@@ -6,6 +6,8 @@
 //   Stop                             block if the content differs from what was approved
 // Optional argv: names of the agents that count as reviewers (default: reviewer).
 //
+// Code that arrived from a shared remote branch (main, master, dev, develop, or the remote's HEAD) during the
+// session and is unchanged since is not counted. Nor is other people's unchanged work from any other remote branch.
 // Checked:
 //  - git repos at or under the workspace root (MAX_DEPTH folders deep) and their linked worktrees, compared as
 //    git tree content (uncommitted and untracked files included). Edits by subagents or shell commands count,
@@ -155,6 +157,15 @@ function newRepoBase(repo, heads) {
   try { return git(repo, ['rev-parse', 'HEAD^{tree}']); } catch { return git(repo, ['hash-object', '-t', 'tree', '--stdin']); }
 }
 
+// The commit each repo or worktree started on.
+function startingCommits(repos) {
+  const starts = {};
+  for (const repo of repos) {
+    try { starts[repo] = git(repo, ['rev-parse', 'HEAD']); } catch {} // no commits yet
+  }
+  return starts;
+}
+
 function startingHeads(repos) {
   const heads = {};
   for (const repo of repos) {
@@ -176,7 +187,70 @@ function changedFiles(repo, a, b) {
 
 const siblingsOf = (repo, known) => Object.keys(known).filter((other) => fs.existsSync(path.join(other, '.git')) && commonDir(other) === commonDir(repo));
 
-function treeChanges(from, to, heads, approved) {
+// For each shared remote branch: the last of its commits that HEAD contains. It moves forward when that branch is
+// pulled, merged or rebased onto, and stays put on a plain fetch or a local commit.
+const SHARED_BRANCH = /^refs\/remotes\/[^/]+\/(HEAD|main|master|dev|develop)$/;
+function upstreamPoints(repo) {
+  const points = {};
+  try {
+    for (const ref of git(repo, ['for-each-ref', '--format=%(refname)', 'refs/remotes']).split('\n')) {
+      if (!SHARED_BRANCH.test(ref)) continue;
+      try { points[ref] = git(repo, ['merge-base', 'HEAD', ref]); } catch {} // unrelated history
+    }
+  } catch { failures.add(repo); }
+  return points;
+}
+const allUpstreamPoints = (repos) => Object.fromEntries(repos.map((repo) => [repo, upstreamPoints(repo)]));
+
+// Drops files that arrived from a shared remote branch since the start and are still exactly as received. Someone
+// else's work is not for this session to review, but an edit or conflict resolution on top of it is.
+function withoutReceived(repo, tree, files, start) {
+  if (!files.length || !start) return files;
+  const now = upstreamPoints(repo);
+  for (const [ref, before] of Object.entries(start)) {
+    if (!now[ref] || now[ref] === before) continue;
+    try {
+      const incoming = new Set(changedFiles(repo, before, now[ref]));
+      const edited = new Set(changedFiles(repo, now[ref], tree));
+      files = files.filter((f) => !incoming.has(f) || edited.has(f));
+    } catch { failures.add(repo); }
+  }
+  return files;
+}
+
+// The same for other remote branches, such as a teammate's feature branch, but only for files that no commit of
+// yours touched: otherwise pushing your own work would count as reviewing it. "Yours" means authored or committed
+// with this repo's user.email. That avoids false alarms; it is not proof of who wrote the code.
+function withoutOthersWork(repo, tree, files, start) {
+  if (!files.length || !start) return files;
+  let me;
+  try { me = git(repo, ['config', 'user.email']).toLowerCase(); } catch { return files; } // can't tell who is who
+  try {
+    const incomingCommits = git(repo, ['log', '--format=%H %P', `${start}..HEAD`]).split('\n').filter(Boolean).map((l) => l.split(' '));
+    if (!incomingCommits.length) return files;
+    const local = new Set(git(repo, ['rev-list', `${start}..HEAD`, '--not', '--remotes']).split('\n'));
+    const received = incomingCommits.filter(([id]) => !local.has(id));
+    const parents = new Set(received.flatMap((c) => c.slice(1)));
+    // The newest commit of each line of work that came from a remote.
+    for (const [tip] of received.filter(([id]) => !parents.has(id))) {
+      const before = git(repo, ['merge-base', start, tip]);
+      const incoming = new Set(changedFiles(repo, before, tip));
+      const edited = new Set(changedFiles(repo, tip, tree));
+      const mine = new Set();
+      // --diff-merges=c lists, for a merge, only the files its conflict resolution changed.
+      let byMe = false;
+      for (const line of git(repo, ['log', '--diff-merges=c', '--name-only', '--no-renames', '--format=%x01%ae%x01%ce', `${before}..${tip}`]).split('\n')) {
+        if (line.startsWith('\x01')) byMe = line.slice(1).toLowerCase().split('\x01').includes(me);
+        else if (line && byMe) mine.add(line);
+      }
+      files = files.filter((f) => !incoming.has(f) || edited.has(f) || mine.has(f));
+    }
+  } catch { failures.add(repo); }
+  return files;
+}
+
+function treeChanges(from, to, state, approved) {
+  const { heads, upstream = {}, starts = {} } = state;
   const files = [];
   for (const [repo, tree] of Object.entries(to)) {
     if (approved.includes(tree)) continue; // identical to approved content, e.g. reviewed work merged elsewhere
@@ -191,7 +265,9 @@ function treeChanges(from, to, heads, approved) {
         changed = changed.filter((f) => differs.has(f));
       }
     }
-    for (const f of changed) if (!NOT_CHECKED.test(f)) files.push(`${path.basename(repo)}/${f}`);
+    changed = withoutReceived(repo, tree, changed.filter((f) => !NOT_CHECKED.test(f)), upstream[repo]);
+    changed = withoutOthersWork(repo, tree, changed, starts[repo]);
+    for (const f of changed) files.push(`${path.basename(repo)}/${f}`);
   }
   return files;
 }
@@ -213,7 +289,7 @@ function fileChanges(from, to) {
   return files;
 }
 
-const changes = (from, to, heads, approved = []) => [...treeChanges(from.trees, to.trees, heads, approved), ...fileChanges(from.files, to.files)];
+const changes = (from, to, state, approved = []) => [...treeChanges(from.trees, to.trees, state, approved), ...fileChanges(from.files, to.files)];
 
 // The part of a snapshot that belongs to one repo or to the workspace setup.
 function only(snap, owner) {
@@ -226,9 +302,37 @@ function copy(to, from, owner) {
 }
 
 // The last line that starts with "Verdict:" decides. Anything but a plain "Ready" does not approve.
+const verdictLines = (message) => String(message || '').split('\n').map((l) => l.replace(/[*_#>`]/g, '').trim()).filter((l) => /^verdict\s*:/i.test(l));
 function isReady(message) {
-  const lines = String(message || '').split('\n').map((l) => l.replace(/[*_#>`]/g, '').trim()).filter((l) => /^verdict\s*:/i.test(l));
+  const lines = verdictLines(message);
   return lines.length > 0 && /^verdict\s*:\s*ready\s*($|[.!])/i.test(lines[lines.length - 1]);
+}
+
+// In auto mode a subagent delivers its report by calling SubagentHandback, and SubagentStop then has no final
+// message. The report is read from the agent's transcript: the last delivery that wasn't refused and answers the
+// latest request.
+function handedBack(transcript) {
+  let report = '';
+  let id = null;
+  let lines = [];
+  try { lines = fs.readFileSync(transcript, 'utf8').split('\n'); } catch { return ''; }
+  for (const line of lines) {
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if ((entry.type !== 'user' && entry.type !== 'assistant') || entry.isMeta || !entry.message) continue;
+    const content = Array.isArray(entry.message.content) ? entry.message.content : [{ type: 'text' }];
+    if (entry.type === 'user' && !content.some((c) => c.type === 'tool_result')) { report = ''; id = null; }
+    for (const c of content) {
+      if (c.type === 'tool_use' && c.name === 'SubagentHandback') { id = c.id; report = String((c.input || {}).message || ''); }
+      if (c.type === 'tool_result' && c.tool_use_id === id && c.is_error) report = '';
+    }
+  }
+  return report;
+}
+
+function reportOf(input) {
+  const message = input.last_assistant_message;
+  return verdictLines(message).length ? message : handedBack(input.agent_transcript_path) || message || '';
 }
 
 const failureText = () => `Review check: could not check ${[...failures].map((f) => path.basename(f)).join(', ')}, so changes there may be unreviewed.`;
@@ -246,7 +350,8 @@ function main(input) {
 
   if (!state) {
     const now = snapshot(root);
-    state = { baseline: now, reviewed: structuredClone(now), heads: startingHeads(Object.keys(now.trees)), approved: [], running: {}, blocked: [], blocks: 0 };
+    const repos = Object.keys(now.trees);
+    state = { baseline: now, reviewed: structuredClone(now), heads: startingHeads(repos), starts: startingCommits(repos), upstream: allUpstreamPoints(repos), approved: [], running: {}, blocked: [], blocks: 0 };
     save();
     if (event === 'Stop') { if (failures.size) warn(failureText()); return; } // nothing to compare with
   }
@@ -269,7 +374,14 @@ function main(input) {
     // Only what the reviewer saw at its start counts, so edits made during or after the review do not.
     const seen = state.running[input.agent_id];
     delete state.running[input.agent_id];
-    state.rejected = !isReady(input.last_assistant_message);
+    const report = reportOf(input);
+    if (!report) {
+      // No report at all is not a rejection, but say so: silently ignoring it looks like the review never counted.
+      save();
+      warn('Review check: could not read the reviewer\'s report, so this review does not count as an approval.');
+      return;
+    }
+    state.rejected = !isReady(report);
     if (state.rejected) {
       // Also withdraws any earlier approval of the same content.
       state.approved = state.approved.filter((t) => !Object.values(seen.trees).includes(t));
@@ -296,8 +408,8 @@ function main(input) {
     // A reviewer still working in the background will wake Claude when it finishes.
     if (running.some((t) => reviewers.includes(t.agent_type))) return;
     const now = snapshot(root);
-    const isClean = (snap) => !changes(state.reviewed, snap, state.heads, state.approved).length // approved
-      || !changes(state.baseline, snap, state.heads).length; // or back to how it started
+    const isClean = (snap) => !changes(state.reviewed, snap, state, state.approved).length // approved
+      || !changes(state.baseline, snap, state).length; // or back to how it started
     // Remember what was clean when Claude went idle.
     const goIdle = () => {
       if (running.length) return;
@@ -306,7 +418,7 @@ function main(input) {
       save();
     };
     if (isClean(now)) { goIdle(); if (failures.size) warn(failureText()); return; }
-    const unreviewed = changes(state.reviewed, now, state.heads, state.approved);
+    const unreviewed = changes(state.reviewed, now, state, state.approved);
     const key = crypto.createHash('sha1').update(JSON.stringify(now)).digest('hex');
     const list = unreviewed.slice(0, 8).join(', ') + (unreviewed.length > 8 ? `, and ${unreviewed.length - 8} more` : '');
     if (state.blocked.includes(key) || state.blocks >= MAX_BLOCKS) {

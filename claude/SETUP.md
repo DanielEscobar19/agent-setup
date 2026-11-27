@@ -64,7 +64,12 @@ their linked worktrees, including markdown, plus `<ws>/CLAUDE.md` and `<ws>/.cla
 it checks only agent files (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/`, `.agents/`, and Copilot instructions,
 agents, prompts, hooks and skills under `.github/`; only fingerprints are stored). Everything else ignored, such as
 dependencies, build output and `.env`, is not checked. It also skips plan and backlog folders and
-`settings.local.json`.
+`settings.local.json`. Code pulled or merged from the remote's main, master, dev or develop branch isn't counted
+while it stays unchanged (code pushed straight to those branches is therefore not asked for again). From other
+remote branches, it skips unchanged files that only other people committed (told apart by each repo's
+`user.email`, so your own work, including from another computer, is still checked).
+Checks that write files git doesn't ignore (test reports, for example) make the hook ask for another review, so
+offer to add those paths to the repo's `.git/info/exclude`.
 The reviewer must be able to run the checks, otherwise it answers `Verdict: Not verified`. So offer to allow them
 (see "Test commands" below).
 Edits made while Claude is idle are accepted; edits by the user or another session during Claude's work are not told apart, so

@@ -274,6 +274,130 @@ check('qmd-hook ignores unmapped files', fs.readdirSync(ws).filter((f) => f.star
   git('merge', '-q', '--ff-only', 'feature');
   check('require-review accepts merging approved work', !hook('Stop').includes('"block"'));
 }
+// require-review: reports sent through SubagentHandback (auto mode), and code received from the remote
+{
+  const hws = path.join(tmp, 'hws');
+  const repo = path.join(hws, 'app');
+  const remote = path.join(tmp, 'remote.git');
+  const mate = path.join(tmp, 'mate');
+  const gitIn = (dir) => (...a) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' });
+  const write = (base, f, t) => { fs.mkdirSync(path.dirname(path.join(base, f)), { recursive: true }); fs.writeFileSync(path.join(base, f), t); };
+  const git = gitIn(repo);
+  const team = gitIn(mate);
+  spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  spawnSync('git', ['clone', '-q', remote, mate]);
+  team('checkout', '-q', '-b', 'main');
+  const publish = (files) => { for (const [f, t] of Object.entries(files)) write(mate, f, t); team('add', '-A'); team('commit', '-qm', 'team work'); team('push', '-q', 'origin', 'main'); };
+  publish({ 'a.js': 'a1\n', 'shared.js': 'one\ntwo\nthree\n' });
+  fs.mkdirSync(hws);
+  spawnSync('git', ['clone', '-q', '-c', 'core.autocrlf=false', remote, repo]);
+  let n = 0;
+  const session = () => `${path.basename(tmp)}-h${n}`;
+  const hook = (event, extra) => run('scripts/hooks/require-review.js', [], JSON.stringify({ hook_event_name: event, session_id: session(), ...extra }), { CLAUDE_PROJECT_DIR: hws }).stdout;
+  const stop = () => hook('Stop');
+  const fresh = () => { n++; hook('SessionStart'); };
+  // handback reports
+  const transcript = path.join(tmp, 'agent.jsonl');
+  const entry = (type, content) => JSON.stringify({ type, message: { content } });
+  const handback = (message, error) => [
+    entry('user', 'Review the change'),
+    entry('assistant', [{ type: 'tool_use', id: 'h1', name: 'SubagentHandback', input: { message } }]),
+    entry('user', [{ type: 'tool_result', tool_use_id: 'h1', content: 'delivered', ...(error ? { is_error: true } : {}) }]),
+  ];
+  const viaHandback = (lines, extra) => {
+    fs.writeFileSync(transcript, lines.join('\n') + '\n');
+    hook('SubagentStart', { agent_type: 'reviewer', agent_id: 'h' });
+    return hook('SubagentStop', { agent_type: 'reviewer', agent_id: 'h', agent_transcript_path: transcript, ...extra });
+  };
+  const handbackCase = (name, approved, lines, extra) => {
+    fresh();
+    write(repo, 'a.js', `${name}\n`);
+    viaHandback(lines, extra);
+    const out = stop();
+    check(`require-review ${name}`, approved ? out.trim() === '' : out.includes('"block"'), out);
+    git('checkout', '-q', '--', '.');
+  };
+  handbackCase('accepts Ready sent through SubagentHandback', true, handback('All good.\n\nVerdict: Ready'));
+  handbackCase('accepts handback when the final message has no verdict', true, handback('Verdict: Ready'), { last_assistant_message: 'I sent my report.' });
+  handbackCase('rejects Needs changes sent through SubagentHandback', false, handback('A bug.\n\nVerdict: Needs changes'));
+  handbackCase('ignores a handback that was refused', false, handback('Verdict: Ready', true));
+  handbackCase('ignores a handback from before a new request', false, [...handback('Verdict: Ready'), entry('user', 'Now review the second change')]);
+  handbackCase('prefers a verdict in the final message', false, handback('Verdict: Ready'), { last_assistant_message: 'On reflection.\nVerdict: Needs changes' });
+  fresh();
+  write(repo, 'a.js', 'unreadable\n');
+  const unread = viaHandback([entry('user', 'Review the change')]);
+  check('require-review says when it cannot read a report', unread.includes('could not read') && stop().includes('"block"'), unread);
+  git('checkout', '-q', '--', '.');
+  // code received from the remote
+  const quiet = (name) => { const out = stop(); check(`require-review ${name}`, out.trim() === '', out); };
+  const flagged = (name, wanted, unwanted = []) => {
+    const out = stop();
+    check(`require-review ${name}`, out.includes('"block"') && wanted.every((f) => out.includes(f)) && unwanted.every((f) => !out.includes(f)), out);
+  };
+  fresh();
+  publish({ 'a.js': 'a2\n', 'pulled.js': 'new\n' });
+  git('pull', '-q', 'origin', 'main');
+  quiet('accepts code pulled from the remote main branch');
+  publish({ 'a.js': 'a3\n' });
+  git('fetch', '-q');
+  quiet('stays quiet when the remote moves ahead without a pull');
+  write(repo, 'pulled.js', 'my edit\n');
+  flagged('checks an edit to a pulled file', ['app/pulled.js'], ['app/a.js']);
+  git('checkout', '-q', '--', '.');
+  git('pull', '-q', 'origin', 'main');
+  git('checkout', '-q', '-b', 'feature');
+  write(repo, 'shared.js', 'mine\ntwo\nthree\n'); git('add', '-A'); git('commit', '-qm', 'feature work');
+  fresh();
+  write(repo, 'shared.js', 'one\ntwo\nthree\n');
+  flagged('checks undoing branch work when nothing was pulled', ['app/shared.js']);
+  git('checkout', '-q', '--', '.');
+  publish({ 'shared.js': 'one\ntwo\ntheirs\n', 'other.js': 'theirs\n' });
+  git('fetch', '-q');
+  git('merge', '-q', '--no-edit', 'origin/main');
+  flagged('checks files that mix a merge with branch work', ['app/shared.js'], ['app/other.js']);
+  fresh();
+  write(repo, 'local.js', 'committed but never pushed\n'); git('add', '-A'); git('commit', '-qm', 'local only');
+  flagged('checks local commits', ['app/local.js']);
+  // other remote branches: only other people's unchanged commits are accepted
+  git('config', 'user.email', 'me@example.invalid');
+  const me = ['-c', 'user.email=me@example.invalid'];
+  const branchOnRemote = (branch, files, who = []) => { // someone pushes a new branch off main
+    team('checkout', '-q', '-B', branch, 'main');
+    for (const [f, t] of Object.entries(files)) write(mate, f, t);
+    team('add', '-A'); team(...who, 'commit', '-qm', branch); team('push', '-q', 'origin', branch);
+  };
+  const onMain = () => { git('checkout', '-q', '--', '.'); git('checkout', '-q', '-B', 'work', 'origin/main'); fresh(); };
+  onMain();
+  branchOnRemote('theirs', { 'theirs.js': '1\n', 'a.js': 'their a\n' });
+  git('fetch', '-q'); git('merge', '-q', '--ff-only', 'origin/theirs');
+  quiet('accepts a teammate\'s work pulled from another branch');
+  write(repo, 'theirs.js', 'my edit\n');
+  flagged('checks an edit to a teammate\'s file', ['app/theirs.js'], ['app/a.js']);
+  onMain();
+  write(repo, 'pushed.js', 'mine\n'); git('add', '-A'); git(...me, 'commit', '-qm', 'mine'); git('push', '-q', 'origin', 'HEAD:refs/heads/my-feature');
+  flagged('checks my commits after pushing them to a feature branch', ['app/pushed.js']);
+  onMain();
+  branchOnRemote('mine-elsewhere', { 'laptop.js': '1\n' }, me);
+  git('fetch', '-q'); git('merge', '-q', '--ff-only', 'origin/mine-elsewhere');
+  flagged('checks my own commits made on another computer', ['app/laptop.js']);
+  onMain();
+  branchOnRemote('both', { 'first.js': 'theirs\n' });
+  write(mate, 'first.js', 'then mine\n'); write(mate, 'second.js', 'mine\n'); team('add', '-A'); team(...me, 'commit', '-qm', 'mine on top');
+  write(mate, 'third.js', 'theirs\n'); team('add', '-A'); team('commit', '-qm', 'theirs again'); team('push', '-q', 'origin', 'both');
+  git('fetch', '-q'); git('merge', '-q', '--ff-only', 'origin/both');
+  flagged('checks files I changed on a shared feature branch', ['app/first.js', 'app/second.js'], ['app/third.js']);
+  onMain();
+  write(repo, 'shared.js', 'mine\ntwo\ntheirs\n'); git('add', '-A'); git(...me, 'commit', '-qm', 'my branch work');
+  fresh();
+  branchOnRemote('overlap', { 'shared.js': 'one\ntwo\ntheir change\n', 'only-theirs.js': '1\n' });
+  git('fetch', '-q'); git(...me, 'merge', '-q', '--no-edit', '-X', 'theirs', 'origin/overlap');
+  write(repo, 'shared.js', 'mine\ntwo\ntheir change\n'); git('add', '-A'); git(...me, 'commit', '-qm', 'resolve', '--allow-empty');
+  flagged('checks a teammate merge that mixes with my work', ['app/shared.js'], ['app/only-theirs.js']);
+  onMain();
+  branchOnRemote('picked', { 'picked.js': '1\n' });
+  git('fetch', '-q'); git(...me, 'cherry-pick', 'origin/picked');
+  flagged('checks a commit that is only local, whoever wrote it', ['app/picked.js']);
+}
 // commit guard works in tools that can't filter by command (Codex, Copilot) and recognises other AI attributions
 r = run('scripts/hooks/block-claude-in-commits.js', [], JSON.stringify({ tool_input: { command: 'git status # mentions claude' } }));
 check('commit guard ignores non-commit commands', r.stdout.trim() === '');
