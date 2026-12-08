@@ -1,5 +1,5 @@
 {
-  "_note": "Optional safe allowlist. Merge into <workspace>/.claude/settings.local.json (personal, not shared). Read-only git plus stash; extend as you go.",
+  "_note": "Optional safe allowlist. Merge into <workspace>/.claude/settings.local.json (personal, not shared). Read-only git plus stash, and Claude in Chrome browser tools; extend as you go.",
   "permissions": {
     "allow": [
       "Bash(git status *)",
@@ -7,7 +7,8 @@
       "Bash(git log *)",
       "Bash(git show *)",
       "Bash(git branch *)",
-      "Bash(git stash *)"
+      "Bash(git stash *)",
+      "mcp__claude-in-chrome"
     ]
   }
 }
